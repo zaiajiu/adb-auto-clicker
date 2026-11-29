@@ -1,18 +1,23 @@
 import os
-
-QUEUE = 3
-#升级页面分所有建筑(0)，基础建筑(1)，资源建筑的升级(2),通过修改变量select进行选择，默认所有建筑
-select = 0
-#研究升级页面分武器研究(0)，基础资源建筑(1)
-study_select = 1
-#排除顶部的叉号按钮
-ROI_AVOID_TOP = (0, 200, 900, 1600)
 import cv2
+import requests
 from ppadb.client import Client as AdbClient
-import time
 import numpy as np
 #.\adb.exe devices
 import subprocess
+import time
+from dotenv import load_dotenv
+
+QUEUE = 3
+#升级页面分所有建筑(0)，基础建筑(1)，资源建筑的升级(2),通过修改变量select进行选择，默认所有建筑
+select = 2
+#研究升级页面分武器研究(0)，基础资源建筑(1)
+study_select = 1
+#是否开启研究升级：0关闭；1开启
+study_upgrade_select = 0
+#排除顶部的叉号按钮
+ROI_AVOID_TOP = (0, 200, 900, 1600)
+
 
 # 定义所有关闭按钮模板
 CLOSE_TEMPLATES = [
@@ -28,6 +33,13 @@ FREE_TEMPLATES = [
 CONDITION_NOT_TEMPLATES = [
     "./image/conditionNot.png",
     "./image/conditionNot1.png",
+]
+#游戏启动图标
+GAME_TEMPLATES = [
+    "./image/game.png",
+    "./image/game1.png",
+    "./image/gameLogin.png",
+    "./image/loginOut.png",
 ]
 
 #建筑升级
@@ -51,11 +63,6 @@ BASIC_TEMPLATES = [
 RESOURCE_TEMPLATES = [
     "./image/ResourceBuilding.png",
 ]
-#游戏启动图标
-GAME_TEMPLATES = [
-    "./image/game.png",
-    "./image/game1.png",
-]
 
 ###研究升级
 #研究队列按钮（取消叉号）
@@ -78,23 +85,68 @@ WEAPON_TEMPLATES = [
 STUDY_RESOURCE_TEMPLATES = [
     "./image/studyResourceButton.png",
 ]
+load_dotenv()
+##认证页url
+AUTH_URL = os.getenv("CAMPUS_AUTH_URL")
+##请求头Referer(f12找)
+CAMPUS_REFERER = os.getenv("CAMPUS_REFERER")
+##请求头User-Agent(f12找)
+CAMPUS_USER_AGENT = os.getenv("CAMPUS_USER_AGENT")
+
+
+##打开adb
 def run(cmd):
     r = subprocess.run(cmd, capture_output=True, text=True)
     print(r.stdout, r.stderr)
     return r.returncode
-
 run([r"D:\Daily\MuMu\MuMuPlayer\nx_main\adb.exe", "connect", "127.0.0.1:5555"])
 time.sleep(2)
 run([r"D:\Daily\MuMu\MuMuPlayer\nx_main\adb.exe", "devices"])
+##模拟器重启
+def reboot_android_os():
+    # 指定 adb.exe 的完整路径
+    adb_path = r"D:\Daily\MuMu\MuMuPlayer\nx_main\adb.exe"
+    device_id = "127.0.0.1:5555"
+    print("正在重启模拟器...")
+    command = f'"{adb_path}" -s {device_id} reboot'
+    subprocess.run(command, shell=True)
+    print("等待模拟器重启...")
+    time.sleep(15)
+    check_command = f'"{adb_path}" devices'
+    result = subprocess.run(check_command, shell=True, capture_output=True, text=True)
+    print("当前设备状态：")
+    print(result.stdout)
+##检测网络状态
+def getNetworkStatus():
+    try:
+        response = requests.get("https://www.baidu.com", timeout=3)
+        return True
+    except requests.exceptions.ConnectionError:##网络连接错误
+        return False
+    except requests.exceptions.Timeout:##请求超时
+        return False
+##断网重连（校园网，家用网络稳定大概率不会断，针对于校园网这种限定设备数量的情况，避免被顶设备）
+def connect():
+    headers = {
+        "Accept": "*/*",
+        "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8,en-GB;q=0.7,en-US;q=0.6",
+        "Connection": "keep-alive",
+        "Referer": CAMPUS_REFERER,
+        "User-Agent": CAMPUS_USER_AGENT,
+    }
+
+    response = requests.request(
+        "GET",
+        AUTH_URL,
+        headers=headers,
+    )
+
+    print("联网状态：",response.status_code)
+    print("联网详情：",response.text)
+
 
 #截图比对模板，返回所有按钮
 def find_all_buttons(device, template_paths, threshold=0.8, roi=None, save_result=False):
-    """
-        支持同时寻找多张模板图，并支持限定区域。
-        template_paths 是一个列表，例如 ["./image/close_1.png", "./image/close_2.png"]
-        roi: 可选，格式为 (x1, y1, x2, y2)。如果不传则全屏找。
-        save_result: 默认 False，不保存；调用时传 True 才把匹配结果标红保存到 Result 目录。
-    """
     all_buttons = []
     matched_rects = []  # 仅在 save_result=True 时使用
 
@@ -180,10 +232,23 @@ else:
 device = devices[0]
 print(f"已连接到设备：{device.serial}")
 Count = 0
+failCount = 0
 while True:
     try:
 
         # ================= 0. 兜底：优先处理弹窗 =================
+        if not getNetworkStatus():
+            time.sleep(3)
+            failCount = failCount + 1
+            print(f"网络错误次数{failCount}/10")
+            if failCount > 10:
+                print("网络重连。。。")
+                connect()
+                print("模拟器重启。。。")
+                reboot_android_os()
+                time.sleep(30)
+            else:
+                continue
         closeButtons = find_all_buttons(device, CLOSE_TEMPLATES, threshold=0.8,roi=ROI_AVOID_TOP)
         if closeButtons:
             # 如果屏幕上有弹窗关闭按钮，优先点它
@@ -203,6 +268,7 @@ while True:
             continue
 
 
+
         # ================= 1. 处理免费按钮 =================
         freeButtons = find_all_buttons(device, FREE_TEMPLATES)
         if freeButtons:
@@ -213,6 +279,7 @@ while True:
             time.sleep(3)  # 点完免费，等界面刷新
             print("当前免费按钮已点击，准备开始处理下一个免费按钮或处理队列。。。")
             Count = Count + 1
+            failCount = 0
             continue
         else:
                 print("没有免费按钮或已经全部点击，，，，")
@@ -251,7 +318,8 @@ while True:
                 cx, cy = upgradeButtons[0]
                 print(f"🚀 当前队列 {queueCount}/{QUEUE}，点击升级按钮: ({cx}, {cy})")
                 device.shell(f"input tap {cx} {cy}")
-                time.sleep(3)  # 点完升级，等动画反应（可能会弹提示）
+                time.sleep(3)
+                failCount = 0
                 continue
 
             else:
@@ -274,50 +342,58 @@ while True:
                 else:
                     print("没有找到升级页面，尝试启动游戏。。。")
                     gameButton = find_all_buttons(device,GAME_TEMPLATES)
-                    if len(gameButton):
+                    if len(gameButton)<2:
                         gameButton.sort(key=lambda p: p[1])
                         cx, cy = (gameButton[0])
                         device.shell(f"input tap {cx} {cy}")
                         print(f"找到游戏并启动：{cx}, {cy}")
+                    elif len(gameButton)>=2:
+                        gameButton.sort(key=lambda p: p[1])
+                        cx, cy = (gameButton[1])
+                        device.shell(f"input tap {cx} {cy}")
+                        print(f"找到游戏并启动：{cx}, {cy}")
+
+
 
         else:
             print(f"✅ 队列已满 ({QUEUE}/{QUEUE})，等待升级完成...")
             print(f"本次运行已经升级：{Count}次")
             time.sleep(3)
-            print("队列已满，前往研究升级。。。")
-            closeButtons = find_all_buttons(device, CLOSE_TEMPLATES)
-            closeButtons.sort(key=lambda p: p[1])
-            cx, cy = closeButtons[0]
-            device.shell(f"input tap {cx} {cy}")
-            studyButtons = find_all_buttons(device, STUDY_TEMPLATES)
-            cx, cy = studyButtons[0]
-            device.shell(f"input tap {cx} {cy}")
-            time.sleep(3)
-            if study_select == 0:
-                studyWeaponButtons = find_all_buttons(device, WEAPON_TEMPLATES)
-                if studyWeaponButtons:
-                    cx, cy = studyWeaponButtons[0]
-                    device.shell(f"input tap {cx} {cy}")
-                else:
-                    print("找不到武器科技界面")
-            if study_select == 1:
-                studyResourceButtons = find_all_buttons(device, STUDY_RESOURCE_TEMPLATES)
-                if studyResourceButtons:
-                    cx, cy = studyResourceButtons[0]
-                    device.shell(f"input tap {cx} {cy}")
-                else:
-                    print("找不到基地科技界面")
-
-            studyQueueButtons = find_all_buttons(device, STUDY_QUEUE_TEMPLATES)
-            studyQueueCount = len(studyQueueButtons)
-            if studyQueueCount < QUEUE:
-                studyUpgradeButtons = find_all_buttons(device, STUDY_UPGRADE_TEMPLATES)
-                conditionNot = find_all_buttons(device, CONDITION_NOT_TEMPLATES)
-                conditionNotCount = len(conditionNot)
-                studyUpgradeButtons.sort(key=lambda p: p[1])
-                cx, cy = studyUpgradeButtons[conditionNotCount]
+            if study_upgrade_select == 1:
+                print("队列已满，前往研究升级。。。")
+                closeButtons = find_all_buttons(device, CLOSE_TEMPLATES)
+                closeButtons.sort(key=lambda p: p[1])
+                cx, cy = closeButtons[0]
                 device.shell(f"input tap {cx} {cy}")
-                print(f"🚀 当前队列 {studyQueueCount}/{QUEUE}")
+                studyButtons = find_all_buttons(device, STUDY_TEMPLATES)
+                cx, cy = studyButtons[0]
+                device.shell(f"input tap {cx} {cy}")
+                time.sleep(3)
+                if study_select == 0:
+                    studyWeaponButtons = find_all_buttons(device, WEAPON_TEMPLATES)
+                    if studyWeaponButtons:
+                        cx, cy = studyWeaponButtons[0]
+                        device.shell(f"input tap {cx} {cy}")
+                    else:
+                        print("找不到武器科技界面")
+                if study_select == 1:
+                    studyResourceButtons = find_all_buttons(device, STUDY_RESOURCE_TEMPLATES)
+                    if studyResourceButtons:
+                        cx, cy = studyResourceButtons[0]
+                        device.shell(f"input tap {cx} {cy}")
+                    else:
+                        print("找不到基地科技界面")
+
+                studyQueueButtons = find_all_buttons(device, STUDY_QUEUE_TEMPLATES)
+                studyQueueCount = len(studyQueueButtons)
+                if studyQueueCount < QUEUE:
+                    studyUpgradeButtons = find_all_buttons(device, STUDY_UPGRADE_TEMPLATES)
+                    conditionNot = find_all_buttons(device, CONDITION_NOT_TEMPLATES)
+                    conditionNotCount = len(conditionNot)
+                    studyUpgradeButtons.sort(key=lambda p: p[1])
+                    cx, cy = studyUpgradeButtons[conditionNotCount]
+                    device.shell(f"input tap {cx} {cy}")
+                    print(f"🚀 当前队列 {studyQueueCount}/{QUEUE}")
 
     except Exception as e:
         print(f"⚠️ 发生错误: {e}")

@@ -1,3 +1,5 @@
 .venv
-_pycache_
 .idea/
+.env
+__pycache__/
+*.pyc
